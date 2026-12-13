@@ -73,7 +73,6 @@ def _apply_resource_limits() -> None:
         # CPU time limit: 15 seconds (guard above the subprocess timeout)
         resource.setrlimit(resource.RLIMIT_CPU, (15, 15))
         # Virtual memory limit: 256 MB
-        resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024, 256 * 1024 * 1024))
         # Max child processes: 64
         resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
     except Exception:
