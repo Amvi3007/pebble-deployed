@@ -36,7 +36,7 @@ d:\Pebble
 │       ├── repositories/      # Database abstraction and SQL query layer
 │       ├── schemas/           # Pydantic validation and serialization models
 │       ├── services/          # Core business logic and orchestration
-│       ├── workers/           # Placeholder package for asynchronous task workers
+│       ├── /           # Placeholder package for asynchronous task workers
 │       ├── config.py          # Centralized configuration via Pydantic Settings
 │       └── main.py            # FastAPI application factory and router mounting
 ├── data/                      # Local data storage and cloned source repos (gitignored)

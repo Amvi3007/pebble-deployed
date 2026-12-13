@@ -35,7 +35,7 @@ def reset_mock_provider() -> MockVideoProvider:
 
 __all__ = [
     "VideoProvider",
-    "MockVideoProvider",
+    "",
     "HttpVideoProvider",
     "get_video_provider",
     "reset_mock_provider",
