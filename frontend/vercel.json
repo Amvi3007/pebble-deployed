@@ -2,11 +2,11 @@
   "rewrites": [
     {
       "source": "/api/playground/problem",
-      "destination": "https://pebble-backend-l5d9.onrender.com/api/playground/problem"
+      "destination": "https://pebble-backend-u6tl.onrender.com/api/playground/problem"
     },
     {
       "source": "/api/:path*",
-      "destination": "https://pebble-backend-l5d9.onrender.com/:path*"
+      "destination": "https://pebble-backend-u6tl.onrender.com/:path*"
     },
     {
       "source": "/(.*)",
