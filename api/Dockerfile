@@ -1,11 +1,15 @@
 
 FROM python:3.11-slim
 
-# Install Java and C++ compilers for the code playground
+# Install Java (JDK with javac) and C++ (g++) compilers for the code playground
 RUN apt-get update && apt-get install -y --no-install-recommends \
       default-jdk-headless \
       build-essential \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 --version \
+    && javac -version \
+    && java -version \
+    && g++ --version
 
 WORKDIR /app
 

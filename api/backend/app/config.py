@@ -126,6 +126,26 @@ class Settings(BaseSettings):
         description="Gemini model name",
     )
 
+    # Code execution & compilation timeouts
+    EXECUTION_TIMEOUT_SECONDS: int = Field(
+        default=10,
+        ge=1,
+        le=30,
+        description="Default timeout in seconds for user code execution",
+    )
+    JAVA_COMPILE_TIMEOUT_SECONDS: int = Field(
+        default=30,
+        ge=5,
+        le=60,
+        description="Timeout in seconds for javac compilation",
+    )
+    CPP_COMPILE_TIMEOUT_SECONDS: int = Field(
+        default=25,
+        ge=5,
+        le=60,
+        description="Timeout in seconds for g++ compilation",
+    )
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def assemble_cors_origins(cls, value: Union[str, List[str]]) -> List[str]:

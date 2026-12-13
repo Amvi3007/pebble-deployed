@@ -13,16 +13,19 @@ IMPORTANT: User code is NEVER executed inside the main FastAPI process.
 
 from __future__ import annotations
 
+from functools import lru_cache
 import json
 import logging
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from backend.app.config import get_settings
 from backend.app.execution.sandbox import run_subprocess
 from backend.app.execution.schemas import (
     CallStackFrame,
@@ -619,7 +622,7 @@ def execute_python(
     else:
         code_to_run = code
 
-    with tempfile.TemporaryDirectory(prefix="pebble_py_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="pebble_py_", ignore_cleanup_errors=True) as tmpdir:
         user_script = Path(tmpdir) / "solution.py"
         user_script.write_text(code_to_run, encoding="utf-8")
 
@@ -633,15 +636,16 @@ run_with_trace(user_code, stdin_text, {repr(str(user_script))})
 """
             tracer_wrapper.write_text(wrapper_code, encoding="utf-8")
 
-            # Add backend to PYTHONPATH for the wrapper import
+            # Add backend to PYTHONPATH for the wrapper import without leaking host secrets
             backend_root = str(Path(__file__).resolve().parents[3])
-            env = dict(os.environ)
-            existing_pythonpath = env.get("PYTHONPATH", "")
-            env["PYTHONPATH"] = (
-                f"{backend_root}{os.pathsep}{existing_pythonpath}"
-                if existing_pythonpath
-                else backend_root
-            )
+            existing_pythonpath = os.environ.get("PYTHONPATH", "")
+            env = {
+                "PYTHONPATH": (
+                    f"{backend_root}{os.pathsep}{existing_pythonpath}"
+                    if existing_pythonpath
+                    else backend_root
+                )
+            }
 
             cmd = [sys.executable, str(tracer_wrapper)]
         else:
@@ -703,9 +707,13 @@ def execute_java(
     stdin_text: str = "",
     timeout: int = _DEFAULT_TIMEOUT,
     enable_trace: bool = True,
+    compile_timeout: Optional[int] = None,
 ) -> ExecutionResult:
     """Execute Java code in an isolated subprocess with source-level trace instrumentation."""
     start_time = time.perf_counter()
+    effective_compile_timeout = (
+        compile_timeout if compile_timeout is not None else get_settings().JAVA_COMPILE_TIMEOUT_SECONDS
+    )
 
     if enable_trace:
         instrumented_code, class_name, is_instrumented = instrument_java_code(code, stdin_text)
@@ -715,22 +723,31 @@ def execute_java(
         instrumented_code = code
         is_instrumented = False
 
-    with tempfile.TemporaryDirectory(prefix="pebble_java_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="pebble_java_", ignore_cleanup_errors=True) as tmpdir:
         src_file = Path(tmpdir) / f"{class_name}.java"
         src_file.write_text(instrumented_code, encoding="utf-8")
 
-        # Compile
+        # Compile with container-friendly JVM heap/GC/JIT limits
         c_stdout, c_stderr, c_exit_code, c_timed_out = run_subprocess(
-            cmd=["javac", f"{class_name}.java"],
-            timeout_seconds=timeout,
+            cmd=[
+                "javac",
+                "-J-Xms16m",
+                "-J-Xmx128m",
+                "-J-XX:+UseSerialGC",
+                "-J-XX:TieredStopAtLevel=1",
+                f"{class_name}.java",
+            ],
+            timeout_seconds=effective_compile_timeout,
             cwd=tmpdir,
+            cpu_limit_seconds=effective_compile_timeout + 10,
+            nproc_limit=256,
         )
 
         if c_timed_out:
             return ExecutionResult(
                 status="timeout",
                 stdout="",
-                stderr="Compilation timed out.",
+                stderr=f"Compilation timed out after {effective_compile_timeout} seconds.",
                 exit_code=-1,
                 execution_time_ms=round((time.perf_counter() - start_time) * 1000, 2),
                 timed_out=True,
@@ -738,7 +755,7 @@ def execute_java(
             )
 
         if c_exit_code != 0:
-            if "is not recognized" in c_stderr or c_exit_code == 127:
+            if "is not recognized" in c_stderr or "Executable not found" in c_stderr or c_exit_code == 127:
                 return ExecutionResult(
                     status="unavailable",
                     stdout="",
@@ -751,7 +768,13 @@ def execute_java(
 
             # If instrumented code failed to compile, fallback to un-instrumented code
             if is_instrumented:
-                return execute_java(code, stdin_text=stdin_text, timeout=timeout, enable_trace=False)
+                return execute_java(
+                    code,
+                    stdin_text=stdin_text,
+                    timeout=timeout,
+                    enable_trace=False,
+                    compile_timeout=effective_compile_timeout,
+                )
 
             return ExecutionResult(
                 status="compile_error",
@@ -762,12 +785,21 @@ def execute_java(
                 language="java",
             )
 
-        # Run
+        # Run with strict execution timeout and bounded JVM memory/threads
         r_stdout, r_stderr, r_exit_code, r_timed_out = run_subprocess(
-            cmd=["java", class_name],
+            cmd=[
+                "java",
+                "-Xms16m",
+                "-Xmx128m",
+                "-XX:+UseSerialGC",
+                "-XX:TieredStopAtLevel=1",
+                class_name,
+            ],
             stdin_text=stdin_text,
             timeout_seconds=timeout,
             cwd=tmpdir,
+            cpu_limit_seconds=max(timeout + 5, 15),
+            nproc_limit=128,
         )
 
     execution_time_ms = round((time.perf_counter() - start_time) * 1000, 2)
@@ -812,32 +844,38 @@ def execute_cpp(
     stdin_text: str = "",
     timeout: int = _DEFAULT_TIMEOUT,
     enable_trace: bool = True,
+    compile_timeout: Optional[int] = None,
 ) -> ExecutionResult:
     """Execute C++ code in an isolated sandbox subprocess with optional source instrumentation."""
     start_time = time.perf_counter()
+    effective_compile_timeout = (
+        compile_timeout if compile_timeout is not None else get_settings().CPP_COMPILE_TIMEOUT_SECONDS
+    )
 
     if enable_trace:
         instrumented_code, is_instrumented = instrument_cpp_code(code, stdin_text)
     else:
         instrumented_code, is_instrumented = code, False
 
-    with tempfile.TemporaryDirectory(prefix="pebble_cpp_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="pebble_cpp_", ignore_cleanup_errors=True) as tmpdir:
         src_file = Path(tmpdir) / "solution.cpp"
         src_file.write_text(instrumented_code, encoding="utf-8")
         bin_file = Path(tmpdir) / ("solution.exe" if sys.platform == "win32" else "solution")
 
-        # Compile with g++
+        # Compile with g++ (-O0 for fast, low-memory compilation in containers)
         c_stdout, c_stderr, c_exit_code, c_timed_out = run_subprocess(
-            cmd=["g++", "-O2", "-std=c++17", str(src_file), "-o", str(bin_file)],
-            timeout_seconds=timeout,
+            cmd=["g++", "-O0", "-std=c++17", str(src_file), "-o", str(bin_file)],
+            timeout_seconds=effective_compile_timeout,
             cwd=tmpdir,
+            cpu_limit_seconds=effective_compile_timeout + 10,
+            nproc_limit=256,
         )
 
         if c_timed_out:
             return ExecutionResult(
                 status="timeout",
                 stdout="",
-                stderr="Compilation timed out.",
+                stderr=f"Compilation timed out after {effective_compile_timeout} seconds.",
                 exit_code=-1,
                 execution_time_ms=round((time.perf_counter() - start_time) * 1000, 2),
                 timed_out=True,
@@ -856,7 +894,13 @@ def execute_cpp(
                     language_unavailable=True,
                 )
             if is_instrumented:
-                return execute_cpp(code, stdin_text=stdin_text, timeout=timeout, enable_trace=False)
+                return execute_cpp(
+                    code,
+                    stdin_text=stdin_text,
+                    timeout=timeout,
+                    enable_trace=False,
+                    compile_timeout=effective_compile_timeout,
+                )
             return ExecutionResult(
                 status="compile_error",
                 stdout="",
@@ -872,6 +916,8 @@ def execute_cpp(
             stdin_text=stdin_text,
             timeout_seconds=timeout,
             cwd=tmpdir,
+            cpu_limit_seconds=max(timeout + 5, 15),
+            nproc_limit=64,
         )
 
     execution_time_ms = round((time.perf_counter() - start_time) * 1000, 2)
@@ -937,3 +983,54 @@ def execute_code(
             language=language,
             language_unavailable=True,
         )
+
+
+def _probe_binary_version(cmd: List[str], timeout_seconds: int = 10) -> Tuple[bool, Optional[str]]:
+    """Safely probe a compiler/runtime binary version without exposing filesystem paths."""
+    if not shutil.which(cmd[0]):
+        return False, None
+    stdout, stderr, exit_code, timed_out = run_subprocess(
+        cmd=cmd,
+        timeout_seconds=timeout_seconds,
+        cpu_limit_seconds=timeout_seconds + 5,
+    )
+    if timed_out or exit_code != 0:
+        return False, None
+    combined = (stdout or stderr or "").strip()
+    first_line = combined.splitlines()[0].strip() if combined else "available"
+    return True, first_line
+
+
+@lru_cache(maxsize=1)
+def get_runtime_diagnostics() -> Dict[str, Dict[str, Any]]:
+    """
+    Probe availability and version strings for all supported playground runtimes.
+    Cached after first call; returns no filesystem paths or environment secrets.
+    """
+    py_version = f"Python {sys.version.split()[0]}"
+    javac_ok, javac_ver = _probe_binary_version(
+        ["javac", "-J-Xms16m", "-J-Xmx64m", "-J-XX:+UseSerialGC", "-J-XX:TieredStopAtLevel=1", "-version"],
+        timeout_seconds=15,
+    )
+    java_ok, java_ver = _probe_binary_version(
+        ["java", "-Xms16m", "-Xmx64m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-version"],
+        timeout_seconds=15,
+    )
+    cpp_ok, cpp_ver = _probe_binary_version(["g++", "--version"], timeout_seconds=10)
+
+    return {
+        "python": {
+            "available": True,
+            "version": py_version,
+        },
+        "java": {
+            "available": javac_ok and java_ok,
+            "compiler_available": javac_ok,
+            "runtime_available": java_ok,
+            "version": javac_ver or java_ver,
+        },
+        "cpp": {
+            "available": cpp_ok,
+            "version": cpp_ver,
+        },
+    }

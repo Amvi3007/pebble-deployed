@@ -1,6 +1,9 @@
 """Main FastAPI application entrypoint for Pebble."""
 
 from contextlib import asynccontextmanager
+import logging
+import shutil
+import sys
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
@@ -27,6 +30,13 @@ from backend.app.services.video_service import VideoService
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan hook handling startup and shutdown tasks."""
+    logging.getLogger(__name__).info(
+        "Playground runtimes detected: python=%s, javac=%s, java=%s, g++=%s",
+        sys.version.split()[0],
+        bool(shutil.which("javac")),
+        bool(shutil.which("java")),
+        bool(shutil.which("g++")),
+    )
     VideoService.resume_uncompleted_jobs()
     yield
 

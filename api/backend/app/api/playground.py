@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.dependencies import get_current_user
 from backend.app.core.rate_limit import limiter
 from backend.app.db.session import get_db
-from backend.app.execution.runner import execute_code
+from backend.app.execution.runner import execute_code, get_runtime_diagnostics
 from backend.app.models.user import User
 from backend.app.schemas.playground import (
     ExecuteRequest,
@@ -77,4 +77,12 @@ def execute_playground_code(
         timeout=payload.timeout_seconds,
     )
     return ExecuteResponse(**result.model_dump())
+
+
+@router.get("/playground/runtimes")
+def get_playground_runtimes(
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Return safe availability and version diagnostics for supported playground runtimes."""
+    return get_runtime_diagnostics()
 
